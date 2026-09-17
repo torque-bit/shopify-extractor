@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>V4.0 Shopify Order Builder | Barcode Proxy</title>
+
+    <link rel="stylesheet" href="styles.css">
+
+    <link rel="stylesheet" href="https://cdn.datatables.net/1.13.8/css/jquery.dataTables.min.css">
+
+    <link rel="stylesheet" href="https://cdn.datatables.net/buttons/2.4.2/css/buttons.dataTables.min.css">
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+
+<body>
+
+    <div class="container">
+
+        <h1>🛒 Shopify Order Builder</h1>
+
+        <div class="toolbar">
+
+            <!-- <input id="shopifyUrl" type="text"
+                value="https://wholesale.ringerswestern.com/products.json?limit=250&page=1"
+                placeholder="Shopify Products URL"> -->
+            <input id="shopifyUrl" type="text" value="https://wholesale.ringerswestern.com"
+                placeholder="https://yourshopifystore.com">
+
+            <button onclick="loadProducts()">
+                Load Products
+            </button>
+
+        </div>
+
+        <div class="toolbar">
+
+            <input type="file" id="excelFile" accept=".xlsx,.xls,.csv">
+
+        </div>
+
+        <div class="toolbar">
+
+            <input id="search" placeholder="Search Results">
+
+            <button onclick="buildCart()">
+                Build Cart
+            </button>
+
+            <button onclick="exportCSV()">
+                Export Results
+            </button>
+
+            <button onclick="resetAll()">
+                🔄 Reset
+            </button>
+
+            <button onclick="selectAvailableOnly()">
+                ✅ Available Only
+            </button>
+        </div>
+
+        <div id="status"></div>
+
+        <div class="summary">
+
+            <div class="summary-card blue">
+
+                <span>Total Products</span>
+
+                <h2 id="totalProducts">0</h2>
+
+                <div class="mini-stats">
+
+                    <div class="mini-stat">
+
+                        <label>Found</label>
+
+                        <strong id="foundProducts">0</strong>
+
+                    </div>
+
+                    <div class="mini-stat">
+
+                        <label>Not Found</label>
+
+                        <strong id="notFoundProducts">0</strong>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+            <div class="summary-card green">
+                <span>Selected</span>
+                <h2 id="selectedProducts">0</h2>
+            </div>
+
+            <div class="summary-card success">
+                <span>Available</span>
+                <h2 id="availableProducts">0</h2>
+            </div>
+
+            <div class="summary-card red">
+                <span>Not Available</span>
+                <h2 id="notAvailableProducts">0</h2>
+            </div>
+
+        </div>
+
+        <table>
+
+            <thead>
+                <tr>
+                    <th>
+                        <!-- <input type="checkbox" id="selectAll" onclick="toggleSelectAll(this)"/> -->
+                        <input type="checkbox" id="selectAll" onchange="toggleSelectAll(this)" />
+                        <!-- <button onclick="selectAllProducts()">✔ Select All</button>
+                        <button onclick="unselectAllProducts()">✖ Unselect All</button> -->
+                    </th>
+                    <th>Status</th>
+                    <th>Product</th>
+                    <th>SKU</th>
+                    <th>Mapped-SKU</th>
+                    <th>Variant ID</th>
+                    <th>Variant Name</th>
+                    <th>Order Qty</th>
+                    <th>WholesalePrice</th>
+                    <th>RRP</th>
+                    <th>Barcode</th>
+                    <th>Supplier</th>
+                    <th>Stock</th>
+                    <th>Available</th>
+                </tr>
+            </thead>
+
+            <tbody id="results"></tbody>
+
+        </table>
+
+        <!-- <div id="loader">
+            <div class="spinner"></div>
+            <div>Loading...</div>
+        </div> -->
+
+        <div id="loader" class="loader-overlay">
+            <div class="loader-content">
+                <div class="progress-circle">
+                    <svg class="progress-svg" viewBox="0 0 120 120">
+                        <circle class="progress-bg" cx="60" cy="60" r="52"></circle>
+                        <circle id="progressCircle" class="progress-value" cx="60" cy="60" r="52"></circle>
+                    </svg>
+                    <div id="progressPercentage" class="progress-percentage">
+                        0%
+                    </div>
+                </div>
+                <div class="loader-text" id="loaderText">
+                    Loading...
+                </div>
+                <div id="loaderDetails" class="loader-details">
+                </div>
+            </div>
+        </div>
+
+        <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+
+        <script src="https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js"></script>
+
+        <script src="https://cdn.datatables.net/buttons/2.4.2/js/dataTables.buttons.min.js"></script>
+
+        <script src="https://cdn.datatables.net/buttons/2.4.2/js/buttons.html5.min.js"></script>
+
+        <script src="https://cdn.datatables.net/buttons/2.4.2/js/buttons.print.min.js"></script>
+
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+
+        <script src="runtime-config.js"></script>
+        <script src="config.js"></script>
+        <script src="shopify.js"></script>
+        <script src="cart.js"></script>
+        <script src="script.js"></script>
+
+    </div>
+
+</body>
+
+</html>
