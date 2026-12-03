@@ -1148,6 +1148,90 @@ function updateSummary() {
 }
 
 
+
+// ============================================================
+// WHOLESALE STORE LOGIN
+// ============================================================
+
+async function connectShopifyLogin() {
+    const storeInput = document.getElementById("shopifyUrl");
+    const emailInput = document.getElementById("shopifyEmail");
+    const passwordInput = document.getElementById("shopifyPassword");
+    const status = document.getElementById("shopifyLoginStatus");
+
+    try {
+        const store = ShopifyConfig.normalizeStoreUrl(storeInput?.value || "");
+        const email = String(emailInput?.value || "").trim();
+        const password = String(passwordInput?.value || "");
+
+        if (!email || !password) {
+            throw new Error("Enter your wholesale email and password.");
+        }
+
+        if (status) status.textContent = "Connecting securely...";
+
+        const response = await fetch(ShopifyConfig.getLoginUrl(), {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Accept": "application/json"
+            },
+            body: JSON.stringify({ store, email, password }),
+            cache: "no-store"
+        });
+
+        let result = {};
+        try { result = await response.json(); } catch (_) {}
+
+        if (!response.ok || !result.sessionId) {
+            throw new Error(result.error || `Login failed (HTTP ${response.status}).`);
+        }
+
+        window.ShopifySessionId = result.sessionId;
+        if (typeof shopifyEngine !== "undefined") {
+            shopifyEngine.setSessionId(result.sessionId);
+        }
+
+        if (passwordInput) passwordInput.value = "";
+        if (status) status.textContent = "Connected to " + new URL(store).hostname;
+        setStatus("Wholesale login connected. You can now load products.", "success");
+    }
+    catch (error) {
+        console.error("Wholesale login failed:", error);
+        if (status) status.textContent = "Not connected";
+        setStatus(error.message || "Wholesale login failed.", "error");
+        alert(error.message || "Unable to log in to the wholesale store.");
+    }
+}
+
+async function disconnectShopifyLogin() {
+    const sessionId = String(window.ShopifySessionId || "");
+
+    try {
+        if (sessionId) {
+            await fetch(ShopifyConfig.getLogoutUrl(), {
+                method: "POST",
+                headers: {
+                    ...ShopifyConfig.getSessionHeaders()
+                },
+                cache: "no-store"
+            });
+        }
+    }
+    catch (error) {
+        console.warn("Wholesale logout request failed:", error);
+    }
+
+    window.ShopifySessionId = "";
+    if (typeof shopifyEngine !== "undefined") {
+        shopifyEngine.setSessionId("");
+    }
+
+    const status = document.getElementById("shopifyLoginStatus");
+    if (status) status.textContent = "Not connected";
+    setStatus("Wholesale login session disconnected.", "success");
+}
+
 // ============================================================
 // LOAD SHOPIFY PRODUCTS
 // ============================================================
@@ -1194,6 +1278,8 @@ async function loadProducts() {
 
         }
 
+        // The temporary authenticated session is held in memory only.
+        shopifyEngine.setSessionId(window.ShopifySessionId || "");
 
         updateLoader(
             "Downloading Shopify catalogue...",
@@ -1430,7 +1516,7 @@ async function loadProducts() {
 
 
         setStatus(
-            "Failed to load Shopify products.",
+            error.message || "Failed to load Shopify products.",
             "error"
         );
 

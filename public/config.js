@@ -134,6 +134,21 @@ const ShopifyConfig = {
 
     },
 
+    getLoginUrl() {
+        return this.getApiUrl("/api/shopify/login");
+    },
+
+    getLogoutUrl() {
+        return this.getApiUrl("/api/shopify/logout");
+    },
+
+    getSessionHeaders() {
+        const sessionId = String(window.ShopifySessionId || "");
+        return sessionId
+            ? { "X-Shopify-Session": sessionId }
+            : {};
+    },
+
 
     getHealthUrl() {
 
