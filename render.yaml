@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: shopify-order-builder-api
+    name: shopify-order-builder
     runtime: node
     plan: free
     buildCommand: npm install
@@ -9,8 +9,6 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: ALLOWED_ORIGINS
-        sync: false
       - key: UPSTREAM_CONCURRENCY
         value: "2"
       - key: UPSTREAM_MIN_INTERVAL_MS
@@ -23,3 +21,7 @@ services:
         value: "86400000"
       - key: MAX_HANDLES_PER_BATCH
         value: "100"
+      - key: SHOPIFY_SESSION_TTL_MS
+        value: "14400000"
+      - key: MAX_SHOPIFY_SESSIONS
+        value: "50"

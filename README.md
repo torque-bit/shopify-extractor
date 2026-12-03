@@ -1,38 +1,43 @@
-# Shopify Order Builder v4 - CORS/429 Proxy Edition
+# Shopify Order Builder V5
 
-This version keeps the existing Shopify URL input, table, matching, cart and Excel export, but moves Shopify catalogue/barcode fetching behind a small Node/Express backend.
+A web-based Shopify order builder that keeps the existing HTML/CSS/JavaScript interface and uses a Node.js/Express backend for Shopify catalogue and barcode requests.
 
-## Why this version exists
+## What is included
 
-Direct browser requests to Shopify product `.js` endpoints can fail because:
+- Existing Excel upload and SKU matching workflow.
+- Existing product table, search, filters, quantity editing, selection and CSV export.
+- Existing Shopify cart flow using real Shopify variant IDs.
+- Server-side Shopify `/products.json` catalogue requests.
+- Server-side `/products/{handle}.js` barcode enrichment.
+- Per-product-handle batching, bounded concurrency, throttling, retries and in-memory barcode caching.
+- Optional classic Shopify customer email/password login session.
+- Login cookies held in server memory only; credentials are not persisted.
+- Catalogue network/login/permission errors are reported rather than silently treated as the end of pagination.
+- HTTPS-only upstream URL validation and private/reserved IP protection.
 
-1. **CORS** - Shopify might not send `Access-Control-Allow-Origin` for your browser origin.
-2. **HTTP 429** - sending many product requests at once can trigger rate limiting.
+## Important login compatibility
 
-The backend now handles both problems:
+The optional login panel supports the **classic Shopify customer account flow** when the store exposes a standard email/password form at `/account/login`.
 
-- Browser -> your backend API
-- Backend -> Shopify public endpoints
-- bounded concurrency (default 2)
-- minimum interval between upstream requests (default 350 ms)
-- `Retry-After` support
-- exponential retry/backoff for 429/5xx
-- in-memory server barcode cache (default 24 hours)
-- browser barcode cache (default 6 hours)
-- SSRF protections: only HTTPS, fixed Shopify-style paths, private/reserved hosts blocked
+It cannot automatically complete:
+- Shopify new customer accounts that use email one-time codes;
+- CAPTCHA or anti-bot challenges;
+- SSO/external identity-provider login;
+- two-factor flows that require an interactive verification step;
+- custom supplier portals with a non-standard authentication process.
 
-## Project layout
+Those flows need an approved API or a specifically supported authentication integration. The backend does not bypass supplier access controls.
+
+The login email/password is sent to this application over HTTPS. The server uses it only to attempt the login and does not save it. Shopify session cookies are kept in server memory for up to four hours by default. They are removed when the user logs out, the session expires, or the Render process restarts/sleeps. The browser keeps the temporary session token in memory only; refreshing the page requires logging in again.
+
+## Project structure
 
 ```text
-shopify-order-builder-proxy/
+shopify-extractor/
 ├── server.js
 ├── package.json
 ├── render.yaml
 ├── .env.example
-├── .gitignore
-├── .github/
-│   └── workflows/
-│       └── pages.yml
 └── public/
     ├── index.html
     ├── runtime-config.js
@@ -40,11 +45,10 @@ shopify-order-builder-proxy/
     ├── shopify.js
     ├── cart.js
     ├── script.js
-    ├── styles.css
-    └── .nojekyll
+    └── styles.css
 ```
 
-## Local run
+## Run locally
 
 Requires Node.js 20+ (Node 22 recommended).
 
@@ -53,189 +57,89 @@ npm install
 npm start
 ```
 
-Open:
+Open `http://localhost:3000`.
 
-```text
-http://localhost:3000
-```
+Do not open `public/index.html` directly using `file://`; the application needs the Express backend.
 
-Do **not** open `public/index.html` with `file://` for normal use.
+## Deploy the complete website on Render
 
-## API endpoints
+This project serves the frontend and API from the same Render service. This is the recommended deployment because the frontend can call `/api/...` on the same origin, avoiding the need for a separate GitHub Pages API configuration.
 
-- `GET /api/health`
-- `GET /api/shopify/catalogue?store=https://example.com&page=1&limit=250`
-- `GET /api/shopify/product?store=https://example.com&handle=product-handle`
-- `POST /api/shopify/barcodes`
+1. Push the complete project folder to a GitHub repository. Do not upload `.env` files or credentials.
+2. Sign in to Render.
+3. Choose **New → Blueprint**.
+4. Connect the GitHub repository containing `render.yaml`.
+5. Render detects the Node service named `shopify-order-builder`.
+6. Deploy the service.
+7. Open the Render URL, for example `https://shopify-order-builder.onrender.com`.
+8. Confirm the health endpoint at `https://YOUR-RENDER-URL/api/health` returns JSON with `"ok": true`.
+9. Open the root Render URL to use the website.
 
-Barcode batch body:
+The Render build runs `npm install` in the cloud. npm does not need to be installed on your work laptop to use the hosted website.
 
-```json
-{
-  "store": "https://www.ringerswestern.com",
-  "handles": [
-    "granger-mens-loose-straight-wide-leg-jean",
-    "holster-belt"
-  ]
-}
-```
+### Render environment settings
 
-## GitHub Pages + Render deployment
-
-GitHub Pages is static hosting. It cannot execute `server.js`, so the intended free deployment is:
-
-```text
-GitHub Pages (frontend)
-        |
-        v
-Render Free Web Service (Node API)
-        |
-        v
-Shopify public product endpoints
-```
-
-### 1. Push this repository to GitHub
-
-Create a new **public** GitHub repository, then from this project folder:
-
-```bash
-git init
-git add .
-git commit -m "Add Shopify order builder proxy"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPOSITORY.git
-git push -u origin main
-```
-
-### 2. Deploy backend on Render
-
-Option A - Blueprint (easy because `render.yaml` is included):
-
-1. Sign in to Render.
-2. **New -> Blueprint**.
-3. Connect the GitHub repository.
-4. Select the `main` branch.
-5. Render detects `render.yaml`.
-6. When asked for `ALLOWED_ORIGINS`, enter your GitHub Pages account origin:
-
-```text
-https://YOUR_USERNAME.github.io
-```
-
-If you also want local browser development directly against Render:
-
-```text
-https://YOUR_USERNAME.github.io,http://localhost:3000,http://127.0.0.1:3000
-```
-
-7. Deploy.
-8. Copy the Render service URL, for example:
-
-```text
-https://shopify-order-builder-api-xxxx.onrender.com
-```
-
-9. Check health:
-
-```text
-https://shopify-order-builder-api-xxxx.onrender.com/api/health
-```
-
-You should see JSON with `"ok": true`.
-
-### 3. Configure GitHub Pages frontend to use Render
-
-Edit:
-
-```text
-public/runtime-config.js
-```
-
-Change:
-
-```js
-window.ShopifyOrderBuilderRuntime = {
-    apiBaseUrl: ""
-};
-```
-
-to:
-
-```js
-window.ShopifyOrderBuilderRuntime = {
-    apiBaseUrl: "https://YOUR-RENDER-SERVICE.onrender.com"
-};
-```
-
-Then commit and push:
-
-```bash
-git add public/runtime-config.js
-git commit -m "Configure production API URL"
-git push
-```
-
-### 4. Enable GitHub Pages
-
-In GitHub:
-
-1. Open the repository.
-2. **Settings -> Pages**.
-3. Under **Build and deployment**, choose **GitHub Actions**.
-4. The included `.github/workflows/pages.yml` publishes the `public/` folder whenever you push to `main`.
-5. Open **Actions** and verify the `Deploy frontend to GitHub Pages` workflow is green.
-6. Your site will normally be:
-
-```text
-https://YOUR_USERNAME.github.io/YOUR_REPOSITORY/
-```
-
-### 5. Test production
-
-1. Open your GitHub Pages URL.
-2. Enter a Shopify store URL, for example:
-
-```text
-https://www.ringerswestern.com
-```
-
-3. Click **Load Products**.
-4. Browser DevTools should now show requests to your Render domain under `/api/...`, not direct barcode requests to `ringerswestern.com/products/*.js`.
-5. The Render service makes the Shopify requests server-side and returns barcode data to the page.
-
-## Rate-limit tuning
-
-Defaults are deliberately conservative:
+The included `render.yaml` sets conservative Shopify request limits and temporary login session settings. The most relevant values are:
 
 ```text
 UPSTREAM_CONCURRENCY=2
 UPSTREAM_MIN_INTERVAL_MS=350
+UPSTREAM_TIMEOUT_MS=15000
 UPSTREAM_RETRIES=3
+SHOPIFY_SESSION_TTL_MS=14400000
+MAX_SHOPIFY_SESSIONS=50
 ```
 
-If Shopify still returns 429, try:
+Keep the upstream concurrency conservative to reduce Shopify 429 responses.
 
-```text
-UPSTREAM_CONCURRENCY=1
-UPSTREAM_MIN_INTERVAL_MS=700
-UPSTREAM_RETRIES=4
+## Use the website
+
+### Public Shopify catalogue
+
+1. Open the Render website.
+2. Enter the wholesale Shopify store URL, such as `https://wholesale.ringerswestern.com`.
+3. Click **Load Products**.
+4. Upload the Excel file when required.
+5. Continue using the existing matching, selection, quantity, cart and export functions.
+
+### Login-protected classic Shopify storefront
+
+1. Enter the wholesale store URL.
+2. Expand **Wholesale login**.
+3. Enter the wholesale account email and password.
+4. Click **Login to Store**.
+5. After the login panel says Connected, click **Load Products**.
+6. If the store uses a modern OTP, CAPTCHA, SSO or custom login flow, the application will report that it needs a different authorised connection method.
+
+Do not use another person's credentials or store passwords in source code, GitHub, or the URL field.
+
+## API endpoints
+
+- `GET /api/health`
+- `POST /api/shopify/login`
+- `POST /api/shopify/logout`
+- `GET /api/shopify/catalogue?store=https://example.com&page=1&limit=250`
+- `GET /api/shopify/product?store=https://example.com&handle=product-handle`
+- `POST /api/shopify/barcodes`
+
+Authenticated requests use the `X-Shopify-Session` header. The token is temporary and is not a Shopify password or a Shopify customer credential.
+
+## Separate GitHub Pages frontend (optional)
+
+The default deployment serves both frontend and backend from Render. If you deliberately host the frontend separately on GitHub Pages:
+
+1. Set `public/runtime-config.js` `apiBaseUrl` to the Render backend URL.
+2. Set the Render environment variable `ALLOWED_ORIGINS` to the exact GitHub Pages origin, e.g. `https://YOUR_USERNAME.github.io`.
+3. Redeploy both services.
+
+For the simplest deployment, use the single Render URL instead.
+
+## Validation
+
+Run the JavaScript syntax checks with:
+
+```bash
+npm run check
 ```
 
-If the store handles the load comfortably, you can cautiously try:
-
-```text
-UPSTREAM_CONCURRENCY=3
-UPSTREAM_MIN_INTERVAL_MS=300
-```
-
-Do not jump straight back to concurrency 8.
-
-## Caching
-
-The browser caches barcode payloads for 6 hours. The backend caches them in memory for 24 hours.
-
-Render Free web services do not provide persistent local disk, and free services can restart/spin down, so the backend cache is an optimization, not permanent storage. The browser cache remains useful across page reloads until its TTL expires.
-
-## Important security note
-
-The backend does **not** expose a generic `fetch any URL` proxy. It accepts a store origin plus page/product handle and constructs only the supported Shopify product endpoints. It also rejects private/local/reserved destinations.
+A passing syntax check confirms the source parses; it does not prove that a particular wholesale store permits catalogue access or supports classic Shopify login. Test each supplier portal with an authorised account before relying on it for orders.

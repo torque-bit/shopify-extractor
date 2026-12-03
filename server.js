@@ -4,6 +4,7 @@ const express = require('express');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -16,6 +17,8 @@ const UPSTREAM_RETRIES = clampInt(process.env.UPSTREAM_RETRIES, 0, 6, 3);
 const BARCODE_CACHE_TTL_MS = clampInt(process.env.BARCODE_CACHE_TTL_MS, 60000, 7 * 24 * 60 * 60 * 1000, 24 * 60 * 60 * 1000);
 const MAX_HANDLES_PER_BATCH = clampInt(process.env.MAX_HANDLES_PER_BATCH, 1, 250, 100);
 const MAX_CACHE_ENTRIES = clampInt(process.env.MAX_CACHE_ENTRIES, 100, 50000, 10000);
+const SHOPIFY_SESSION_TTL_MS = clampInt(process.env.SHOPIFY_SESSION_TTL_MS, 5 * 60 * 1000, 24 * 60 * 60 * 1000, 4 * 60 * 60 * 1000);
+const MAX_SHOPIFY_SESSIONS = clampInt(process.env.MAX_SHOPIFY_SESSIONS, 1, 500, 50);
 
 const configuredOrigins = String(process.env.ALLOWED_ORIGINS || '')
     .split(',')
@@ -24,9 +27,13 @@ const configuredOrigins = String(process.env.ALLOWED_ORIGINS || '')
 
 const barcodeCache = new Map();
 const throttleStates = new Map();
+// Authenticated Shopify cookies are held in memory only. They are never logged or persisted.
+const shopifySessions = new Map();
+const loginAttemptWindows = new Map();
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '128kb' }));
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '32kb' }));
 app.use(corsMiddleware);
 app.use(express.static(PUBLIC_DIR, {
     etag: true,
@@ -38,9 +45,57 @@ app.get('/api/health', (req, res) => {
         ok: true,
         service: 'shopify-order-builder-api',
         cacheEntries: barcodeCache.size,
+        activeShopifySessions: shopifySessions.size,
         upstreamConcurrency: UPSTREAM_CONCURRENCY,
         upstreamMinIntervalMs: UPSTREAM_MIN_INTERVAL_MS
     });
+});
+
+app.post('/api/shopify/login', async (req, res) => {
+    try {
+        enforceLoginRateLimit(req.ip || req.socket.remoteAddress || 'unknown');
+        const store = await normalizeAndValidateStore(req.body?.store);
+        const email = String(req.body?.email || '').trim();
+        const password = String(req.body?.password || '');
+
+        if (!email || !password || email.length > 320 || password.length > 1024) {
+            const error = new Error('Enter your wholesale account email and password.');
+            error.statusCode = 400;
+            throw error;
+        }
+
+        const session = await loginToClassicShopify(store, email, password);
+        const sessionId = crypto.randomBytes(32).toString('hex');
+
+        if (shopifySessions.size >= MAX_SHOPIFY_SESSIONS) {
+            const oldestKey = shopifySessions.keys().next().value;
+            if (oldestKey) shopifySessions.delete(oldestKey);
+        }
+
+        shopifySessions.set(sessionId, {
+            store,
+            cookies: session.cookies,
+            cacheScope: sessionId,
+            expiresAt: Date.now() + SHOPIFY_SESSION_TTL_MS
+        });
+
+        res.set('Cache-Control', 'no-store');
+        res.json({
+            ok: true,
+            sessionId,
+            expiresAt: Date.now() + SHOPIFY_SESSION_TTL_MS,
+            message: 'Wholesale login accepted for this temporary server session.'
+        });
+    }
+    catch (error) {
+        sendApiError(res, error);
+    }
+});
+
+app.post('/api/shopify/logout', (req, res) => {
+    const sessionId = String(req.headers['x-shopify-session'] || '');
+    if (sessionId) shopifySessions.delete(sessionId);
+    res.json({ ok: true });
 });
 
 app.get('/api/shopify/catalogue', async (req, res) => {
@@ -53,7 +108,8 @@ app.get('/api/shopify/catalogue', async (req, res) => {
         url.searchParams.set('limit', String(limit));
         url.searchParams.set('page', String(page));
 
-        const result = await fetchJsonWithRetry(url.toString(), store);
+        const session = getShopifySession(req, store);
+        const result = await fetchJsonWithRetry(url.toString(), store, session);
 
         res.set('Cache-Control', 'no-store');
         res.status(result.status).json(result.data);
@@ -67,7 +123,8 @@ app.get('/api/shopify/product', async (req, res) => {
     try {
         const store = await normalizeAndValidateStore(req.query.store);
         const handle = validateHandle(req.query.handle);
-        const result = await getBarcodeDataForHandle(store, handle);
+        const session = getShopifySession(req, store);
+        const result = await getBarcodeDataForHandle(store, handle, session);
 
         res.set('Cache-Control', 'no-store');
         res.json({ ok: true, ...result });
@@ -80,6 +137,7 @@ app.get('/api/shopify/product', async (req, res) => {
 app.post('/api/shopify/barcodes', async (req, res) => {
     try {
         const store = await normalizeAndValidateStore(req.body?.store);
+        const session = getShopifySession(req, store);
         const rawHandles = Array.isArray(req.body?.handles) ? req.body.handles : [];
         const handles = [...new Set(rawHandles.map(validateHandle))];
 
@@ -110,7 +168,7 @@ app.post('/api/shopify/barcodes', async (req, res) => {
                 const handle = handles[index];
 
                 try {
-                    const result = await getBarcodeDataForHandle(store, handle);
+                    const result = await getBarcodeDataForHandle(store, handle, session);
                     results[index] = {
                         handle,
                         ok: true,
@@ -185,7 +243,7 @@ function corsMiddleware(req, res, next) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, X-Shopify-Session');
     res.setHeader('Access-Control-Max-Age', '86400');
 
     if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -212,8 +270,189 @@ function isAllowedOrigin(origin, req) {
     }
 }
 
-async function getBarcodeDataForHandle(store, handle) {
-    const cacheKey = `${store}|${handle}`;
+
+function enforceLoginRateLimit(clientIp) {
+    const now = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const maxAttempts = 8;
+    const existing = loginAttemptWindows.get(clientIp);
+
+    if (!existing || now - existing.startedAt >= windowMs) {
+        loginAttemptWindows.set(clientIp, { startedAt: now, attempts: 1 });
+        return;
+    }
+
+    if (existing.attempts >= maxAttempts) {
+        const error = new Error('Too many login attempts. Wait 15 minutes before trying again.');
+        error.statusCode = 429;
+        throw error;
+    }
+
+    existing.attempts++;
+}
+
+function getShopifySession(req, store) {
+    const sessionId = String(req.headers['x-shopify-session'] || '').trim();
+    if (!sessionId) return null;
+
+    const session = shopifySessions.get(sessionId);
+    if (!session) {
+        const error = new Error('Your wholesale login session has expired. Please log in again.');
+        error.statusCode = 401;
+        throw error;
+    }
+
+    if (session.expiresAt <= Date.now()) {
+        shopifySessions.delete(sessionId);
+        const error = new Error('Your wholesale login session has expired. Please log in again.');
+        error.statusCode = 401;
+        throw error;
+    }
+
+    if (session.store !== store) {
+        const error = new Error('This login session belongs to a different Shopify store. Please log in to the selected store.');
+        error.statusCode = 403;
+        throw error;
+    }
+
+    session.expiresAt = Date.now() + SHOPIFY_SESSION_TTL_MS;
+    return session;
+}
+
+function storeResponseCookies(response, session, responseUrl) {
+    if (!session || !responseUrl || new URL(responseUrl).origin !== session.store) return;
+    let cookies = [];
+    if (typeof response.headers.getSetCookie === 'function') {
+        cookies = response.headers.getSetCookie();
+    } else {
+        const combined = response.headers.get('set-cookie');
+        if (combined) cookies = [combined];
+    }
+
+    for (const cookie of cookies) {
+        const first = String(cookie).split(';', 1)[0];
+        const separator = first.indexOf('=');
+        if (separator <= 0) continue;
+        const name = first.slice(0, separator).trim();
+        const value = first.slice(separator + 1).trim();
+        if (!name) continue;
+        if (/max-age=0|expires=Thu, 01 Jan 1970/i.test(cookie)) {
+            session.cookies.delete(name);
+        } else {
+            session.cookies.set(name, value);
+        }
+    }
+}
+
+function extractFormInputs(html) {
+    const forms = String(html || '').match(/<form\b[^>]*>[\s\S]*?<\/form>/gi) || [];
+    const loginForm = forms.find(form =>
+        /customer\[email\]/i.test(form) &&
+        /customer\[password\]/i.test(form)
+    );
+
+    if (!loginForm) return null;
+
+    const formTag = loginForm.match(/^<form\b([^>]*)>/i);
+    const actionMatch = formTag?.[1]?.match(/\baction\s*=\s*["']([^"']+)["']/i);
+    const methodMatch = formTag?.[1]?.match(/\bmethod\s*=\s*["']([^"']+)["']/i);
+    const action = actionMatch ? actionMatch[1] : '/account/login';
+    const method = methodMatch ? methodMatch[1].toUpperCase() : 'POST';
+
+    const fields = new URLSearchParams();
+    const inputRegex = /<input\b([^>]*)>/gi;
+    let match;
+    while ((match = inputRegex.exec(loginForm)) !== null) {
+        const attrs = match[1];
+        const name = attrs.match(/\bname\s*=\s*["']([^"']+)["']/i)?.[1];
+        if (!name) continue;
+        const value = attrs.match(/\bvalue\s*=\s*["']([^"']*)["']/i)?.[1] || '';
+        const type = attrs.match(/\btype\s*=\s*["']([^"']+)["']/i)?.[1] || 'text';
+        if (type.toLowerCase() === 'hidden') fields.set(name, value);
+    }
+
+    return { action, method, fields };
+}
+
+async function loginToClassicShopify(store, email, password) {
+    const session = { store, cookies: new Map(), expiresAt: Date.now() + SHOPIFY_SESSION_TTL_MS };
+    const loginPageUrl = new URL('/account/login', store).toString();
+    const pageResponse = await safeFetch(loginPageUrl, session);
+
+    if (!pageResponse.ok) {
+        const error = new Error(`Shopify login page returned HTTP ${pageResponse.status}. The store may require a different login flow or block automated access.`);
+        error.statusCode = 502;
+        error.upstreamStatus = pageResponse.status;
+        throw error;
+    }
+
+    const html = await pageResponse.text();
+    const form = extractFormInputs(html);
+    if (!form) {
+        const error = new Error('A classic Shopify email/password login form was not found. This store may use new customer accounts, one-time codes, SSO, CAPTCHA or another protected login method. This login method cannot complete that flow.');
+        error.statusCode = 422;
+        throw error;
+    }
+
+    form.fields.set('form_type', 'customer_login');
+    form.fields.set('utf8', '✓');
+    form.fields.set('customer[email]', email);
+    form.fields.set('customer[password]', password);
+
+    const actionUrl = new URL(form.action, loginPageUrl).toString();
+    if (new URL(actionUrl).origin !== store) {
+        const error = new Error('This store redirects login to an external identity provider. Use its approved sign-in integration; external SSO login is not handled by this classic Shopify login flow.');
+        error.statusCode = 422;
+        throw error;
+    }
+    await validatePublicUrl(actionUrl);
+
+    const loginResponse = await safeFetch(actionUrl, session, {
+        method: form.method === 'GET' ? 'GET' : 'POST',
+        headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Origin': store,
+            'Referer': loginPageUrl
+        },
+        body: form.method === 'GET' ? undefined : form.fields.toString(),
+        followRedirects: false
+    });
+
+    // Shopify classic login usually redirects to /account on success.
+    let finalResponse = loginResponse;
+    let redirects = 0;
+    while ([301, 302, 303, 307, 308].includes(finalResponse.status) && redirects < 5) {
+        const location = finalResponse.headers.get('location');
+        if (!location) break;
+        const nextUrl = new URL(location, actionUrl).toString();
+        await validatePublicUrl(nextUrl);
+        const nextMethod = [301, 302, 303].includes(finalResponse.status) ? 'GET' : form.method;
+        finalResponse = await safeFetch(nextUrl, session, {
+            method: nextMethod,
+            headers: { 'Referer': actionUrl }
+        });
+        redirects++;
+    }
+
+    const resultHtml = await finalResponse.text();
+    const stillLoginForm = /customer\[password\]/i.test(resultHtml) &&
+        (/account\/login/i.test(finalResponse.url || '') || /incorrect|invalid|could not find an account|password/i.test(resultHtml));
+    const hasSessionCookie = [...session.cookies.keys()].some(name =>
+        /secure_customer_sig|_secure_session_id|customer_authentication_token|_shopify_s|_shopify_y/i.test(name)
+    );
+    const appearsLoggedIn = /account\/logout|customer_logout_link|log out|sign out/i.test(resultHtml);
+
+    if (stillLoginForm || (!hasSessionCookie && !appearsLoggedIn)) {
+        const error = new Error('Shopify did not confirm a successful login. Check the credentials. If the store uses OTP, CAPTCHA, SSO or new customer accounts, this classic login method is not supported.');
+        error.statusCode = 401;
+        throw error;
+    }
+
+    return session;
+}
+
+async function getBarcodeDataForHandle(store, handle, session = null) {
+    const cacheKey = `${store}|${session?.cacheScope || 'public'}|${handle}`;
     const cached = getCache(cacheKey);
 
     if (cached) {
@@ -221,7 +460,7 @@ async function getBarcodeDataForHandle(store, handle) {
     }
 
     const url = new URL(`/products/${encodeURIComponent(handle)}.js`, store).toString();
-    const result = await fetchJsonWithRetry(url, store);
+    const result = await fetchJsonWithRetry(url, store, session);
 
     if (result.status < 200 || result.status >= 300) {
         const error = new Error(`Shopify returned HTTP ${result.status} for ${handle}.`);
@@ -242,17 +481,34 @@ async function getBarcodeDataForHandle(store, handle) {
     return { cached: false, variants };
 }
 
-async function fetchJsonWithRetry(url, storeOrigin) {
+async function fetchJsonWithRetry(url, storeOrigin, session = null) {
     let lastError;
 
     for (let attempt = 0; attempt <= UPSTREAM_RETRIES; attempt++) {
         try {
             await waitForStoreSlot(storeOrigin);
-            const response = await safeFetch(url);
+            const response = await safeFetch(url, session);
             const status = response.status;
 
             if (response.ok) {
-                const data = await response.json();
+                const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+                const bodyText = await response.text();
+                let data;
+
+                try {
+                    data = JSON.parse(bodyText);
+                } catch {
+                    const looksLikeLogin = /account\/login|customer\[password\]|sign in|log in/i.test(bodyText);
+                    const error = new Error(
+                        looksLikeLogin
+                            ? 'Shopify returned a login page instead of product JSON. Connect to this wholesale store using the login panel, then try again.'
+                            : `Shopify returned a non-JSON response${contentType ? ` (${contentType})` : ''}. The store may require an authorised login or may be blocking automated requests.`
+                    );
+                    error.statusCode = 401;
+                    error.upstreamStatus = status;
+                    throw error;
+                }
+
                 return { status, data };
             }
 
@@ -286,8 +542,12 @@ async function fetchJsonWithRetry(url, storeOrigin) {
     throw lastError || new Error('Shopify request failed.');
 }
 
-async function safeFetch(initialUrl) {
+async function safeFetch(initialUrl, session = null, initialOptions = {}) {
     let currentUrl = initialUrl;
+
+    const followRedirects = initialOptions.followRedirects !== false;
+    const fetchOptions = { ...initialOptions };
+    delete fetchOptions.followRedirects;
 
     for (let redirectCount = 0; redirectCount <= 5; redirectCount++) {
         await validatePublicUrl(currentUrl);
@@ -297,21 +557,33 @@ async function safeFetch(initialUrl) {
 
         let response;
         try {
+            const headers = {
+                'Accept': 'application/json, text/javascript, */*;q=0.8',
+                'User-Agent': 'Shopify-Order-Builder/5.0 (+authorised-storefront-session)',
+                ...(initialOptions.headers || {})
+            };
+            // Never forward a store's cookies to a different host during redirects.
+            if (session?.cookies?.size && new URL(currentUrl).origin === session.store) {
+                const cookieHeader = [...session.cookies.entries()]
+                    .map(([name, value]) => `${name}=${value}`).join('; ');
+                headers.Cookie = cookieHeader;
+            }
+
             response = await fetch(currentUrl, {
-                method: 'GET',
+                ...fetchOptions,
+                method: fetchOptions.method || 'GET',
                 redirect: 'manual',
                 signal: controller.signal,
-                headers: {
-                    'Accept': 'application/json, text/javascript, */*;q=0.8',
-                    'User-Agent': 'Shopify-Order-Builder/4.0 (+public-product-data)'
-                }
+                headers
             });
+
+            storeResponseCookies(response, session, currentUrl);
         }
         finally {
             clearTimeout(timeout);
         }
 
-        if (![301, 302, 303, 307, 308].includes(response.status)) {
+        if (![301, 302, 303, 307, 308].includes(response.status) || !followRedirects) {
             return response;
         }
 

@@ -18,6 +18,13 @@ class ShopifyEngine {
 
         this.lastBarcodeStats = null;
 
+        this.sessionId = "";
+
+    }
+
+    setSessionId(sessionId) {
+        this.sessionId = String(sessionId || "");
+        window.ShopifySessionId = this.sessionId;
     }
 
     reset() {
@@ -60,6 +67,9 @@ class ShopifyEngine {
             const success =
                 await this.loadPage(page);
 
+            // A normal empty page ends pagination. Network, login and
+            // permission errors are thrown by loadPage and are NOT treated
+            // as the end of the catalogue.
             if (!success)
                 break;
 
@@ -124,33 +134,57 @@ class ShopifyEngine {
         let response;
 
         try {
-
-            response =
-                await fetch(url);
-
+            response = await fetch(url, {
+                method: "GET",
+                headers: {
+                    "Accept": "application/json",
+                    ...ShopifyConfig.getSessionHeaders()
+                },
+                cache: "no-store"
+            });
         }
-
         catch (err) {
-
-            console.error(err);
-
-            return false;
-
+            console.error("Catalogue request failed:", err);
+            throw new Error(
+                "Could not connect to the Shopify backend. Check your internet connection and Render service."
+            );
         }
 
-        if (!response.ok)
+        if (!response.ok) {
+            let body = {};
+            try { body = await response.json(); } catch (_) {}
+
+            if (response.status === 401) {
+                throw new Error(
+                    body.error || "Your wholesale login session has expired. Please log in again."
+                );
+            }
+
+            if (response.status === 502 && [401, 403].includes(Number(body.upstreamStatus))) {
+                throw new Error(
+                    `Shopify denied catalogue access (HTTP ${body.upstreamStatus}). If this wholesale store requires login, use the Login to Wholesale Store fields above. If you are already logged in, the store may use a login method that needs a supported integration.`
+                );
+            }
+
+            throw new Error(
+                body.error ||
+                `Shopify catalogue request failed with HTTP ${response.status}. The catalogue was not treated as complete.`
+            );
+        }
+
+        let data;
+        try {
+            data = await response.json();
+        } catch (_) {
+            throw new Error("Shopify returned an invalid catalogue response.");
+        }
+
+        if (!Array.isArray(data.products)) {
+            throw new Error("Shopify did not return a valid products list.");
+        }
+
+        if (data.products.length === 0) {
             return false;
-
-        const data =
-            await response.json();
-
-        if (
-            !data.products ||
-            data.products.length === 0
-        ) {
-
-            return false;
-
         }
 
         this.addProducts(data.products);
@@ -656,7 +690,8 @@ class ShopifyEngine {
                             method: "POST",
                             headers: {
                                 "Content-Type": "application/json",
-                                "Accept": "application/json"
+                                "Accept": "application/json",
+                                ...ShopifyConfig.getSessionHeaders()
                             },
                             body:
                                 JSON.stringify({

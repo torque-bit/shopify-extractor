@@ -2,7 +2,7 @@
 <html>
 
 <head>
-    <title>V5.0 Shopify Order Builder | Barcode Proxy</title>
+    <title>V5.1 Shopify Order Builder | Wholesale Login + Barcode Proxy</title>
 
     <link rel="stylesheet" href="styles.css">
 
@@ -20,18 +20,29 @@
         <h1>🛒 Shopify Order Builder</h1>
 
         <div class="toolbar">
-
-            <!-- <input id="shopifyUrl" type="text"
-                value="https://wholesale.ringerswestern.com/products.json?limit=250&page=1"
-                placeholder="Shopify Products URL"> -->
             <input id="shopifyUrl" type="text" value="https://wholesale.ringerswestern.com"
                 placeholder="https://yourshopifystore.com">
-
-            <button onclick="loadProducts()">
-                Load Products
-            </button>
-
+            <button onclick="loadProducts()">Load Products</button>
         </div>
+
+        <details class="wholesale-login-panel">
+            <summary>Wholesale login (only required for stores that restrict product access)</summary>
+            <div class="wholesale-login-fields">
+                <input id="shopifyEmail" type="email" autocomplete="username"
+                    placeholder="Wholesale account email">
+                <input id="shopifyPassword" type="password" autocomplete="current-password"
+                    placeholder="Wholesale account password">
+                <button type="button" onclick="connectShopifyLogin()">Login to Store</button>
+                <button type="button" class="secondary-button" onclick="disconnectShopifyLogin()">Logout</button>
+                <span id="shopifyLoginStatus" role="status">Not connected</span>
+            </div>
+            <p class="login-note">
+                Credentials are sent over HTTPS to the app backend and are not saved. The temporary
+                Shopify session is held in server memory. Classic Shopify email/password login is
+                supported; OTP, CAPTCHA, SSO and new customer-account flows may require another
+                authorised connection method.
+            </p>
+        </details>
 
         <div class="toolbar">
 
