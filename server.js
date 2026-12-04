@@ -228,31 +228,54 @@ app.listen(PORT, () => {
     console.log(`Upstream concurrency=${UPSTREAM_CONCURRENCY}, min interval=${UPSTREAM_MIN_INTERVAL_MS}ms, retries=${UPSTREAM_RETRIES}`);
 });
 
+function normaliseOrigin(value) {
+    try {
+        const parsed = new URL(String(value || '').trim());
+        if (!['http:', 'https:'].includes(parsed.protocol)) return '';
+        return parsed.origin;
+    } catch {
+        return '';
+    }
+}
+
 function corsMiddleware(req, res, next) {
-    const origin = req.headers.origin;
+    const requestOrigin = req.headers.origin;
 
-    if (!origin) return next();
+    // Same-origin requests do not need CORS headers. Requests without an
+    // Origin header are also valid (health checks, server-to-server calls).
+    if (!requestOrigin) {
+        if (req.method === 'OPTIONS') return res.sendStatus(204);
+        return next();
+    }
 
-    if (!isAllowedOrigin(origin, req)) {
+    const origin = normaliseOrigin(requestOrigin);
+    if (!origin || !isAllowedOrigin(origin, req)) {
         return res.status(403).json({
             ok: false,
-            error: `Origin not allowed: ${origin}. Set ALLOWED_ORIGINS on the backend if this is your GitHub Pages site.`
+            error: `CORS blocked this website origin (${requestOrigin}). Add the exact website origin to ALLOWED_ORIGINS on the backend, without a path or trailing slash.`
         });
     }
 
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, X-Shopify-Session');
     res.setHeader('Access-Control-Max-Age', '86400');
 
+    // The app uses an explicit temporary session header, not cross-origin
+    // browser cookies, so Access-Control-Allow-Credentials is intentionally
+    // not enabled.
     if (req.method === 'OPTIONS') return res.sendStatus(204);
-    next();
+    return next();
 }
 
 function isAllowedOrigin(origin, req) {
-    if (configuredOrigins.length > 0) {
-        return configuredOrigins.includes(origin);
+    const normalisedConfigured = configuredOrigins
+        .map(normaliseOrigin)
+        .filter(Boolean);
+
+    if (normalisedConfigured.length > 0) {
+        return normalisedConfigured.includes(origin);
     }
 
     try {
@@ -260,16 +283,14 @@ function isAllowedOrigin(origin, req) {
         const hostname = url.hostname.toLowerCase();
 
         if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
-        if (url.protocol === 'https:' && hostname.endsWith('.github.io')) return true;
 
+        // Same-host deployments (the recommended Render setup) are allowed.
         const requestHost = String(req.headers.host || '').toLowerCase();
         return requestHost && requestHost === url.host.toLowerCase();
-    }
-    catch {
+    } catch {
         return false;
     }
 }
-
 
 function enforceLoginRateLimit(clientIp) {
     const now = Date.now();
@@ -374,6 +395,21 @@ function extractFormInputs(html) {
     return { action, method, fields };
 }
 
+function isHumanVerificationPage(html, responseUrl = '') {
+    const source = String(html || '').toLowerCase();
+    const url = String(responseUrl || '').toLowerCase();
+
+    return (
+        url.includes('/cdn-cgi/challenge') ||
+        source.includes('cf-turnstile') ||
+        source.includes('challenges.cloudflare.com/turnstile') ||
+        source.includes('cf-chl-') ||
+        source.includes('verify you are human') ||
+        source.includes('checking your browser') ||
+        source.includes('cloudflare ray id')
+    );
+}
+
 async function loginToClassicShopify(store, email, password) {
     const session = { store, cookies: new Map(), expiresAt: Date.now() + SHOPIFY_SESSION_TTL_MS };
     const loginPageUrl = new URL('/account/login', store).toString();
@@ -387,6 +423,18 @@ async function loginToClassicShopify(store, email, password) {
     }
 
     const html = await pageResponse.text();
+
+    // Cloudflare Turnstile / challenge pages must be completed by a person
+    // in the supplier's own browser. Do not attempt to bypass the challenge.
+    if (isHumanVerificationPage(html, pageResponse.url || loginPageUrl)) {
+        const error = new Error(
+            'SafeStyle is showing Cloudflare human verification (Turnstile). The automated server login cannot complete this check. Please sign in through the normal SafeStyle website, or ask SafeStyle for an approved API/integration or automation access method.'
+        );
+        error.statusCode = 422;
+        error.code = 'HUMAN_VERIFICATION_REQUIRED';
+        throw error;
+    }
+
     const form = extractFormInputs(html);
     if (!form) {
         const error = new Error('A classic Shopify email/password login form was not found. This store may use new customer accounts, one-time codes, SSO, CAPTCHA or another protected login method. This login method cannot complete that flow.');
