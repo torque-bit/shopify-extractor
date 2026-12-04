@@ -111,6 +111,8 @@ Keep the upstream concurrency conservative to reduce Shopify 429 responses.
 5. After the login panel says Connected, click **Load Products**.
 6. If the store uses a modern OTP, CAPTCHA, SSO or custom login flow, the application will report that it needs a different authorised connection method.
 
+**SafeStyle / Cloudflare Turnstile:** the screenshot you supplied shows Cloudflare's successful human-verification widget on the normal SafeStyle sign-in page. That check is completed in the browser; a server-side HTTP login cannot inherit that browser verification automatically. This version detects the Cloudflare challenge and reports it clearly instead of pretending that login succeeded. It does not bypass or automate the challenge. For a reliable wholesale connection, ask SafeStyle for an approved API/integration or an authorised automation access method. A user-completed browser session would require a separate interactive-browser integration; it is not enabled in this version.
+
 Do not use another person's credentials or store passwords in source code, GitHub, or the URL field.
 
 ## API endpoints
@@ -129,10 +131,13 @@ Authenticated requests use the `X-Shopify-Session` header. The token is temporar
 The default deployment serves both frontend and backend from Render. If you deliberately host the frontend separately on GitHub Pages:
 
 1. Set `public/runtime-config.js` `apiBaseUrl` to the Render backend URL.
-2. Set the Render environment variable `ALLOWED_ORIGINS` to the exact GitHub Pages origin, e.g. `https://YOUR_USERNAME.github.io`.
-3. Redeploy both services.
+2. Set the Render environment variable `ALLOWED_ORIGINS` to the exact GitHub Pages origin, e.g. `https://YOUR_USERNAME.github.io`. Do not include a page path or trailing slash. For a custom domain, use its exact origin, e.g. `https://orders.example.com`.
+3. In `public/runtime-config.js`, set `apiBaseUrl` to the backend's full Render URL, e.g. `https://shopify-order-builder.onrender.com`.
+4. Redeploy the backend and reload the frontend.
 
-For the simplest deployment, use the single Render URL instead.
+The backend now validates and normalises allowed origins, handles browser `OPTIONS` preflight requests, and returns a clear error when the frontend origin is not on the allow-list. Do not use `*` as an origin allow-list. The app's catalogue and barcode requests go through the backend; the browser should not fetch Shopify `/products.json` directly.
+
+For the simplest deployment, serve the frontend and API together from the same Render URL and leave `apiBaseUrl` blank.
 
 ## Validation
 
