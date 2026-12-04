@@ -113,6 +113,30 @@ class ShopifyEngine {
 
     }
 
+    async loadSafeStylePublic() {
+        this.reset();
+        const params = new URLSearchParams({ store: this.store });
+        const response = await fetch(
+            ShopifyConfig.getApiUrl(`/api/safestyle/public-catalogue?${params.toString()}`),
+            { headers: { "Accept": "application/json" }, cache: "no-store" }
+        );
+        let payload = {};
+        try { payload = await response.json(); } catch (_) {}
+        if (!response.ok || !Array.isArray(payload.products)) {
+            throw new Error(payload.error || `SafeStyle public catalogue failed (HTTP ${response.status}).`);
+        }
+        this.addProducts(payload.products);
+        this.rebuildInternalBarcodeMap();
+        this.lastBarcodeStats = {
+            productHandles: 0, productsNeedingBarcode: 0, cacheHits: 0,
+            proxyBatches: 0, upstreamFetched: 0, serverCacheHits: 0,
+            successfulRequests: 0, failedRequests: 0, missingHandles: 0,
+            barcodesBefore: this.countBarcodes(), barcodesAdded: 0,
+            barcodesTotal: this.countBarcodes(), publicCatalogue: true
+        };
+        return this.products;
+    }
+
     async loadPage(page) {
 
         const url =
@@ -242,21 +266,35 @@ class ShopifyEngine {
                         variant.barcode || "",
 
                     wholesalePrice:
-                        Number(variant.price || 0),
+                        product.dataSource === "PUBLIC_CATALOGUE"
+                            ? null
+                            : Number(variant.price || 0),
 
                     price:
-                        Number(variant.price || 0),
+                        product.dataSource === "PUBLIC_CATALOGUE"
+                            ? null
+                            : Number(variant.price || 0),
 
                     rrp:
-                        Number(
-                            variant.compare_at_price || 0
-                        ),
+                        product.dataSource === "PUBLIC_CATALOGUE"
+                            ? (variant.price == null ? null : Number(variant.price))
+                            : Number(variant.compare_at_price || 0),
 
                     stock:
-                        variant.inventory_quantity ?? 0,
+                        product.dataSource === "PUBLIC_CATALOGUE"
+                            ? null
+                            : (variant.inventory_quantity ?? 0),
 
                     available:
-                        variant.available,
+                        product.dataSource === "PUBLIC_CATALOGUE"
+                            ? null
+                            : variant.available,
+
+                    dataSource:
+                        product.dataSource || "WHOLESALE_OR_PUBLIC_SHOPIFY",
+
+                    sourceLabel:
+                        product.sourceLabel || "Shopify catalogue",
 
                     inventoryItemId:
                         variant.inventory_item_id,

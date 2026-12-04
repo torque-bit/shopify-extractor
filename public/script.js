@@ -1298,10 +1298,11 @@ async function loadProducts() {
         // comes from the existing input box.
         // ====================================================
 
-        shopifyProducts =
-            await shopifyEngine.load(
-                store,
-                progress => {
+        try {
+            shopifyProducts =
+                await shopifyEngine.load(
+                    store,
+                    progress => {
 
                     if (!progress)
                         return;
@@ -1410,9 +1411,23 @@ async function loadProducts() {
 
                     }
 
-                }
-            );
+                    }
+                );
+        } catch (catalogueError) {
+            const safeStyleHost = new URL(store).hostname.toLowerCase() === "wholesale.safestyle.com.au";
+            if (!safeStyleHost) throw catalogueError;
 
+            updateLoader(
+                "Wholesale catalogue unavailable. Trying public catalogue...",
+                18,
+                "Public results will be clearly labelled and will not contain wholesale pricing or confirmed stock."
+            );
+            shopifyProducts = await shopifyEngine.loadSafeStylePublic();
+            setStatus(
+                "SafeStyle wholesale data unavailable — displaying PUBLIC CATALOGUE results only. Wholesale prices and stock are not included.",
+                "warning"
+            );
+        }
 
         updateLoader(
             `Loaded ${shopifyProducts.length.toLocaleString()} variants. Building indexes...`,
@@ -1497,10 +1512,14 @@ async function loadProducts() {
         );
 
 
+        const usingPublicCatalogue =
+            shopifyProducts.some(product => product.dataSource === "PUBLIC_CATALOGUE");
+
         setStatus(
-            `Loaded ${shopifyProducts.length.toLocaleString()} Shopify variants • ${barcodeText}${failureText}`,
-            barcodeStats &&
-            barcodeStats.failedRequests > 0
+            usingPublicCatalogue
+                ? `SafeStyle PUBLIC CATALOGUE loaded: ${shopifyProducts.length.toLocaleString()} variants/listings. Wholesale prices and stock are not included.`
+                : `Loaded ${shopifyProducts.length.toLocaleString()} Shopify variants • ${barcodeText}${failureText}`,
+            usingPublicCatalogue || (barcodeStats && barcodeStats.failedRequests > 0)
                 ? "warning"
                 : "success"
         );
@@ -2540,20 +2559,28 @@ function render() {
 
                     <td
                         class="${
-                            product?.available
-                            ? "available"
-                            : "unavailable"
+                            product?.available === null || product?.available === undefined
+                            ? "unknown"
+                            : (product.available ? "available" : "unavailable")
                         }"
                     >
 
                         ${
-                            product?.available
-                            ? "YES"
-                            : "NO"
+                            product?.available === null || product?.available === undefined
+                            ? "UNKNOWN"
+                            : (product.available ? "YES" : "NO")
                         }
 
                     </td>
 
+                    <!-- DATA SOURCE -->
+                    <td>
+                        ${
+                            product?.dataSource === "PUBLIC_CATALOGUE"
+                                ? "PUBLIC CATALOGUE — NOT WHOLESALE"
+                                : "WHOLESALE / STORE DATA"
+                        }
+                    </td>
 
                 </tr>
 
@@ -3320,7 +3347,8 @@ function exportCSV() {
                     "Barcode",
                     "Supplier",
                     "Stock",
-                    "Available"
+                    "Available",
+                    "Data Source"
                 ]);
 
                 // ========================================================
@@ -3387,9 +3415,14 @@ function exportCSV() {
                             "";
 
                         const available =
-                            product?.available
-                                ? "YES"
-                                : "NO";
+                            product?.available === null || product?.available === undefined
+                                ? "UNKNOWN"
+                                : (product.available ? "YES" : "NO");
+
+                        const dataSource =
+                            product?.dataSource === "PUBLIC_CATALOGUE"
+                                ? "PUBLIC CATALOGUE — NOT WHOLESALE"
+                                : "WHOLESALE / STORE DATA";
 
                         excelData.push([
 
@@ -3421,7 +3454,9 @@ function exportCSV() {
 
                             stock,
 
-                            available
+                            available,
+
+                            dataSource
                         ]);
 
                         // Update progress
@@ -3481,7 +3516,8 @@ function exportCSV() {
                     { wch: 20 }, // Barcode
                     { wch: 25 }, // Supplier
                     { wch: 12 }, // Stock
-                    { wch: 12 }  // Available
+                    { wch: 12 }, // Available
+                    { wch: 34 }  // Data Source
 
                 ];
 

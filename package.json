@@ -1,6 +1,6 @@
 {
   "name": "shopify-order-builder",
-  "version": "5.0.0",
+  "version": "5.3.0",
   "private": true,
   "description": "Shopify order builder with server-side catalogue/barcode proxy and temporary authorised storefront login sessions.",
   "main": "server.js",
