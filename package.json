@@ -2,7 +2,7 @@
   "name": "shopify-order-builder",
   "version": "5.3.0",
   "private": true,
-  "description": "Shopify order builder with server-side catalogue/barcode proxy and temporary authorised storefront login sessions.",
+  "description": "Shopify order builder with on-demand barcode retrieval and server-side catalogue/barcode proxy.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

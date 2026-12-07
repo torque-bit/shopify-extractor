@@ -69,6 +69,7 @@ let skuMap = new Map();
 let skuLowerMap = new Map();
 
 let barcodeMap = new Map();
+let barcodeLoading = false;
 
 let descriptionMap = new Map();
 
@@ -1238,6 +1239,12 @@ async function disconnectShopifyLogin() {
 
 async function loadProducts() {
 
+    const barcodeButtonAtStart = document.getElementById("loadBarcodesButton");
+    if (barcodeButtonAtStart) {
+        barcodeButtonAtStart.disabled = true;
+        barcodeButtonAtStart.textContent = "Load Barcodes";
+    }
+
     showLoader(
         "Loading Shopify products...",
         0
@@ -1298,11 +1305,10 @@ async function loadProducts() {
         // comes from the existing input box.
         // ====================================================
 
-        try {
-            shopifyProducts =
-                await shopifyEngine.load(
-                    store,
-                    progress => {
+        shopifyProducts =
+            await shopifyEngine.load(
+                store,
+                progress => {
 
                     if (!progress)
                         return;
@@ -1336,7 +1342,7 @@ async function loadProducts() {
                             30,
                             `${Number(
                                 progress.variantsLoaded || 0
-                            ).toLocaleString()} variants found. Retrieving barcodes...`
+                            ).toLocaleString()} variants found. Barcode lookup has not started.`
                         );
 
                         return;
@@ -1411,23 +1417,9 @@ async function loadProducts() {
 
                     }
 
-                    }
-                );
-        } catch (catalogueError) {
-            const safeStyleHost = new URL(store).hostname.toLowerCase() === "wholesale.safestyle.com.au";
-            if (!safeStyleHost) throw catalogueError;
+                }
+            );
 
-            updateLoader(
-                "Wholesale catalogue unavailable. Trying public catalogue...",
-                18,
-                "Public results will be clearly labelled and will not contain wholesale pricing or confirmed stock."
-            );
-            shopifyProducts = await shopifyEngine.loadSafeStylePublic();
-            setStatus(
-                "SafeStyle wholesale data unavailable — displaying PUBLIC CATALOGUE results only. Wholesale prices and stock are not included.",
-                "warning"
-            );
-        }
 
         updateLoader(
             `Loaded ${shopifyProducts.length.toLocaleString()} variants. Building indexes...`,
@@ -1488,40 +1480,18 @@ async function loadProducts() {
         render();
 
 
-        const barcodeStats =
-            shopifyEngine.lastBarcodeStats;
-
-        const barcodeText =
-            barcodeStats
-                ? `${Number(
-                    barcodeStats.barcodesTotal || 0
-                ).toLocaleString()} barcodes`
-                : "barcode enrichment disabled";
-
-        const failureText =
-            barcodeStats &&
-            barcodeStats.failedRequests > 0
-                ? ` • ${barcodeStats.failedRequests.toLocaleString()} product barcode requests failed`
-                : "";
-
-
         updateLoader(
             `Loaded ${shopifyProducts.length.toLocaleString()} Shopify variants.`,
             100,
-            `${barcodeText}${failureText}`
+            "Barcode lookup is waiting. Click Load Barcodes when you need it."
         );
 
-
-        const usingPublicCatalogue =
-            shopifyProducts.some(product => product.dataSource === "PUBLIC_CATALOGUE");
+        const barcodeButton = document.getElementById("loadBarcodesButton");
+        if (barcodeButton) barcodeButton.disabled = shopifyProducts.length === 0;
 
         setStatus(
-            usingPublicCatalogue
-                ? `SafeStyle PUBLIC CATALOGUE loaded: ${shopifyProducts.length.toLocaleString()} variants/listings. Wholesale prices and stock are not included.`
-                : `Loaded ${shopifyProducts.length.toLocaleString()} Shopify variants • ${barcodeText}${failureText}`,
-            usingPublicCatalogue || (barcodeStats && barcodeStats.failedRequests > 0)
-                ? "warning"
-                : "success"
+            `Loaded ${shopifyProducts.length.toLocaleString()} Shopify variants. Barcodes not requested yet.`,
+            "success"
         );
 
     }
@@ -1556,6 +1526,82 @@ async function loadProducts() {
 
     }
 
+}
+
+
+// ============================================================
+// LOAD BARCODES ON DEMAND
+// ============================================================
+
+async function loadBarcodes() {
+
+    if (barcodeLoading) return;
+
+    if (!shopifyProducts.length) {
+        setStatus("Load products before requesting barcodes.", "warning");
+        return;
+    }
+
+    const button = document.getElementById("loadBarcodesButton");
+    barcodeLoading = true;
+    if (button) {
+        button.disabled = true;
+        button.textContent = "Loading Barcodes...";
+    }
+
+    showLoader("Preparing barcode lookup...", 0);
+    setStatus("Barcode retrieval started...", "info");
+
+    try {
+        const stats = await shopifyEngine.loadBarcodes(progress => {
+            if (!progress) return;
+
+            if (progress.stage === "barcode-progress") {
+                const current = Number(progress.current || 0);
+                const total = Number(progress.total || 0);
+                const percent = total ? Math.round((current / total) * 100) : 0;
+                const details = progress.stats || {};
+
+                updateLoader(
+                    progress.message || "Retrieving barcodes...",
+                    percent,
+                    `${current.toLocaleString()} / ${total.toLocaleString()} products processed • ${Number(details.barcodesTotal || 0).toLocaleString()} barcodes found`
+                );
+            }
+        });
+
+        // Rebuild the lookup maps and redraw the table so newly retrieved
+        // barcodes appear immediately without losing selected quantities.
+        buildProductIndexes();
+        render();
+
+        const total = Number(stats?.barcodesTotal || 0);
+        const added = Number(stats?.barcodesAdded || 0);
+        const failed = Number(stats?.failedRequests || 0);
+
+        updateLoader(
+            "Barcode retrieval complete.",
+            100,
+            `${total.toLocaleString()} barcodes available • ${added.toLocaleString()} added`
+        );
+
+        setStatus(
+            `Barcode retrieval complete: ${total.toLocaleString()} barcodes available, ${added.toLocaleString()} newly added${failed ? `, ${failed.toLocaleString()} product requests failed` : ""}.`,
+            failed ? "warning" : "success"
+        );
+
+        if (button) button.textContent = "Refresh Barcodes";
+    }
+    catch (error) {
+        console.error("Barcode retrieval error:", error);
+        setStatus(error.message || "Unable to retrieve barcodes.", "error");
+        if (button) button.textContent = "Retry Barcodes";
+    }
+    finally {
+        barcodeLoading = false;
+        if (button) button.disabled = false;
+        setTimeout(hideLoader, 500);
+    }
 }
 
 
@@ -2559,28 +2605,20 @@ function render() {
 
                     <td
                         class="${
-                            product?.available === null || product?.available === undefined
-                            ? "unknown"
-                            : (product.available ? "available" : "unavailable")
+                            product?.available
+                            ? "available"
+                            : "unavailable"
                         }"
                     >
 
                         ${
-                            product?.available === null || product?.available === undefined
-                            ? "UNKNOWN"
-                            : (product.available ? "YES" : "NO")
+                            product?.available
+                            ? "YES"
+                            : "NO"
                         }
 
                     </td>
 
-                    <!-- DATA SOURCE -->
-                    <td>
-                        ${
-                            product?.dataSource === "PUBLIC_CATALOGUE"
-                                ? "PUBLIC CATALOGUE — NOT WHOLESALE"
-                                : "WHOLESALE / STORE DATA"
-                        }
-                    </td>
 
                 </tr>
 
@@ -3347,8 +3385,7 @@ function exportCSV() {
                     "Barcode",
                     "Supplier",
                     "Stock",
-                    "Available",
-                    "Data Source"
+                    "Available"
                 ]);
 
                 // ========================================================
@@ -3415,14 +3452,9 @@ function exportCSV() {
                             "";
 
                         const available =
-                            product?.available === null || product?.available === undefined
-                                ? "UNKNOWN"
-                                : (product.available ? "YES" : "NO");
-
-                        const dataSource =
-                            product?.dataSource === "PUBLIC_CATALOGUE"
-                                ? "PUBLIC CATALOGUE — NOT WHOLESALE"
-                                : "WHOLESALE / STORE DATA";
+                            product?.available
+                                ? "YES"
+                                : "NO";
 
                         excelData.push([
 
@@ -3454,9 +3486,7 @@ function exportCSV() {
 
                             stock,
 
-                            available,
-
-                            dataSource
+                            available
                         ]);
 
                         // Update progress
@@ -3516,8 +3546,7 @@ function exportCSV() {
                     { wch: 20 }, // Barcode
                     { wch: 25 }, // Supplier
                     { wch: 12 }, // Stock
-                    { wch: 12 }, // Available
-                    { wch: 34 }  // Data Source
+                    { wch: 12 }  // Available
 
                 ];
 

@@ -273,6 +273,15 @@ button:active{
 
 }
 
+button:disabled{
+
+    opacity:.55;
+    cursor:not-allowed;
+    transform:none;
+    box-shadow:none;
+
+}
+
 /* Individual Button Colours */
 
 button:nth-of-type(1){

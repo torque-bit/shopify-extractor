@@ -86,17 +86,9 @@ class ShopifyEngine {
             }
         );
 
-        if (
-            AppConfig.enrichBarcodes !== false &&
-            this.products.length > 0
-        ) {
-
-            await this.enrichBarcodes(
-                onProgress
-            );
-
-        }
-
+        // Barcode enrichment is deliberately NOT run during catalogue
+        // loading. It is started only when the user clicks "Load Barcodes".
+        // This keeps the initial catalogue request fast.
         this.rebuildInternalBarcodeMap();
 
         log(
@@ -113,28 +105,15 @@ class ShopifyEngine {
 
     }
 
-    async loadSafeStylePublic() {
-        this.reset();
-        const params = new URLSearchParams({ store: this.store });
-        const response = await fetch(
-            ShopifyConfig.getApiUrl(`/api/safestyle/public-catalogue?${params.toString()}`),
-            { headers: { "Accept": "application/json" }, cache: "no-store" }
-        );
-        let payload = {};
-        try { payload = await response.json(); } catch (_) {}
-        if (!response.ok || !Array.isArray(payload.products)) {
-            throw new Error(payload.error || `SafeStyle public catalogue failed (HTTP ${response.status}).`);
+    async loadBarcodes(onProgress = null) {
+
+        if (!this.products.length) {
+            throw new Error("Load the product catalogue before retrieving barcodes.");
         }
-        this.addProducts(payload.products);
+
+        const stats = await this.enrichBarcodes(onProgress);
         this.rebuildInternalBarcodeMap();
-        this.lastBarcodeStats = {
-            productHandles: 0, productsNeedingBarcode: 0, cacheHits: 0,
-            proxyBatches: 0, upstreamFetched: 0, serverCacheHits: 0,
-            successfulRequests: 0, failedRequests: 0, missingHandles: 0,
-            barcodesBefore: this.countBarcodes(), barcodesAdded: 0,
-            barcodesTotal: this.countBarcodes(), publicCatalogue: true
-        };
-        return this.products;
+        return stats;
     }
 
     async loadPage(page) {
@@ -266,35 +245,21 @@ class ShopifyEngine {
                         variant.barcode || "",
 
                     wholesalePrice:
-                        product.dataSource === "PUBLIC_CATALOGUE"
-                            ? null
-                            : Number(variant.price || 0),
+                        Number(variant.price || 0),
 
                     price:
-                        product.dataSource === "PUBLIC_CATALOGUE"
-                            ? null
-                            : Number(variant.price || 0),
+                        Number(variant.price || 0),
 
                     rrp:
-                        product.dataSource === "PUBLIC_CATALOGUE"
-                            ? (variant.price == null ? null : Number(variant.price))
-                            : Number(variant.compare_at_price || 0),
+                        Number(
+                            variant.compare_at_price || 0
+                        ),
 
                     stock:
-                        product.dataSource === "PUBLIC_CATALOGUE"
-                            ? null
-                            : (variant.inventory_quantity ?? 0),
+                        variant.inventory_quantity ?? 0,
 
                     available:
-                        product.dataSource === "PUBLIC_CATALOGUE"
-                            ? null
-                            : variant.available,
-
-                    dataSource:
-                        product.dataSource || "WHOLESALE_OR_PUBLIC_SHOPIFY",
-
-                    sourceLabel:
-                        product.sourceLabel || "Shopify catalogue",
+                        variant.available,
 
                     inventoryItemId:
                         variant.inventory_item_id,

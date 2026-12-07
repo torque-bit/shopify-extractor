@@ -16,8 +16,8 @@ const AppConfig = {
         String(RuntimeConfig.apiBaseUrl || "")
             .replace(/\/+$/, ""),
 
-    // Automatically enrich variants with barcodes.
-    enrichBarcodes: true,
+    // Barcodes are retrieved only when the user clicks Load Barcodes.
+    enrichBarcodes: false,
 
     // Number of handles sent to the backend per browser request.
     // The backend then applies its own safe Shopify concurrency/rate limiting.

@@ -1,4 +1,4 @@
-# Shopify Order Builder V5.3
+# Shopify Order Builder V5
 
 A web-based Shopify order builder that keeps the existing HTML/CSS/JavaScript interface and uses a Node.js/Express backend for Shopify catalogue and barcode requests.
 
@@ -10,30 +10,25 @@ A web-based Shopify order builder that keeps the existing HTML/CSS/JavaScript in
 - Server-side Shopify `/products.json` catalogue requests.
 - Server-side `/products/{handle}.js` barcode enrichment.
 - Per-product-handle batching, bounded concurrency, throttling, retries and in-memory barcode caching.
-- Optional classic Shopify customer email/password login session for compatible stores.
-- SafeStyle public-catalogue fallback that labels every row and export as public catalogue data, never as wholesale portal data.
+- Optional classic Shopify customer email/password login session.
 - Login cookies held in server memory only; credentials are not persisted.
 - Catalogue network/login/permission errors are reported rather than silently treated as the end of pagination.
 - HTTPS-only upstream URL validation and private/reserved IP protection.
 
-## Important login compatibility and SafeStyle behaviour
+## Important login compatibility
 
-The optional login panel supports the **classic Shopify customer account flow** only when a store exposes a standard email/password form at `/account/login`.
+The optional login panel supports the **classic Shopify customer account flow** when the store exposes a standard email/password form at `/account/login`.
 
-SafeStyle Wholesale (`https://wholesale.safestyle.com.au/`) returns HTTP 404 for the standard `/account/login` and `/products.json` paths tested for this integration. Its storefront homepage is publicly readable and exposes public product/collection pages, but its account-specific wholesale authentication and data endpoints are not documented in this project. The extractor therefore does not submit SafeStyle credentials to an assumed Shopify login endpoint.
+It cannot automatically complete:
+- Shopify new customer accounts that use email one-time codes;
+- CAPTCHA or anti-bot challenges;
+- SSO/external identity-provider login;
+- two-factor flows that require an interactive verification step;
+- custom supplier portals with a non-standard authentication process.
 
-For SafeStyle, the application now follows this behaviour:
+Those flows need an approved API or a specifically supported authentication integration. The backend does not bypass supplier access controls.
 
-1. It first attempts the normal Shopify catalogue route.
-2. If that route fails, it calls the SafeStyle public-catalogue scraper.
-3. Public products are labelled `PUBLIC CATALOGUE — NOT WHOLESALE` in the results table and Excel export.
-4. The public listing price, when exposed by the public product page, is shown under `Public Price / RRP`; the `WholesalePrice` field stays blank.
-5. Public catalogue stock quantity and account availability are unknown, so Stock stays blank and Available shows `UNKNOWN`.
-6. Public pages may not expose every SKU, barcode or variant ID. Missing values stay blank; public-only rows may therefore not support adding items to a wholesale cart.
-
-**Important limitation:** SafeStyle wholesale prices and account-specific stock availability are not yet connected. To implement that part reliably, SafeStyle must provide an approved API/integration, documented portal endpoints and authentication method, or an authorised integration account. Cloudflare verification must be completed through SafeStyle's approved sign-in flow; this project does not bypass it.
-
-Other classic Shopify login compatibility limitations include new customer accounts that use email one-time codes, SSO/external identity providers and multi-factor flows.
+The login email/password is sent to this application over HTTPS. The server uses it only to attempt the login and does not save it. Shopify session cookies are kept in server memory for up to four hours by default. They are removed when the user logs out, the session expires, or the Render process restarts/sleeps. The browser keeps the temporary session token in memory only; refreshing the page requires logging in again.
 
 ## Project structure
 
@@ -107,10 +102,6 @@ Keep the upstream concurrency conservative to reduce Shopify 429 responses.
 4. Upload the Excel file when required.
 5. Continue using the existing matching, selection, quantity, cart and export functions.
 
-### SafeStyle public fallback
-
-Enter `https://wholesale.safestyle.com.au/` and click **Load Products**. If the standard Shopify JSON endpoint is unavailable, the backend attempts to read the public SafeStyle homepage, collection pages and product pages. Check the `Data Source` column before using the data: public-only values are not account-specific wholesale pricing or stock.
-
 ### Login-protected classic Shopify storefront
 
 1. Enter the wholesale store URL.
@@ -157,3 +148,12 @@ npm run check
 ```
 
 A passing syntax check confirms the source parses; it does not prove that a particular wholesale store permits catalogue access or supports classic Shopify login. Test each supplier portal with an authorised account before relying on it for orders.
+
+
+## V5.3 performance update — on-demand barcodes
+
+The initial product catalogue load no longer requests barcode enrichment. Product rows, SKU indexes, and any barcodes already present in the catalogue are loaded first. To retrieve missing barcodes, click **Load Barcodes** after the catalogue has loaded.
+
+Barcode enrichment continues to use the existing backend `/api/shopify/barcodes` endpoint, bounded concurrency, and browser/server caches. The table and lookup indexes are rebuilt after retrieval so barcode values become available to search, matching, and export.
+
+This change avoids the extra per-product barcode requests during the initial catalogue load. It does not change the supplier authentication or catalogue endpoint used by the backend.

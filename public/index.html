@@ -2,7 +2,7 @@
 <html>
 
 <head>
-    <title>V5.3 Shopify Order Builder | SafeStyle Public Fallback</title>
+    <title>V5.3 Shopify Order Builder | On-demand Barcodes</title>
 
     <link rel="stylesheet" href="styles.css">
 
@@ -23,6 +23,7 @@
             <input id="shopifyUrl" type="text" value="https://wholesale.ringerswestern.com"
                 placeholder="https://yourshopifystore.com">
             <button onclick="loadProducts()">Load Products</button>
+            <button id="loadBarcodesButton" type="button" onclick="loadBarcodes()" disabled>Load Barcodes</button>
         </div>
 
         <details class="wholesale-login-panel">
@@ -138,7 +139,7 @@
                     <th>Variant Name</th>
                     <th>Order Qty</th>
                     <th>WholesalePrice</th>
-                    <th>Public Price / RRP</th>
+                    <th>RRP</th>
                     <th>Barcode</th>
                     <th>Supplier</th>
                     <th>Stock</th>
