@@ -157,3 +157,30 @@ The initial product catalogue load no longer requests barcode enrichment. Produc
 Barcode enrichment continues to use the existing backend `/api/shopify/barcodes` endpoint, bounded concurrency, and browser/server caches. The table and lookup indexes are rebuilt after retrieval so barcode values become available to search, matching, and export.
 
 This change avoids the extra per-product barcode requests during the initial catalogue load. It does not change the supplier authentication or catalogue endpoint used by the backend.
+
+
+## V5.4 — SafeStyle public catalogue support
+
+This version adds a separate SafeStyle reader while retaining the existing Shopify supplier workflow and on-demand barcode retrieval.
+
+### SafeStyle account choices
+- WORKLOCKER – EDWARDSTOWN (IWS21500)
+- TRADIES WORKWEAR (WA)
+
+The account selector is currently a user-facing account label/context only. It does **not** authenticate the extractor into the selected account. The SafeStyle login page uses its own portal and Cloudflare verification; this version opens the genuine portal in a separate browser tab and does not automate or bypass that verification.
+
+### What SafeStyle data is loaded
+- Public product name, SKU, product URL and image from the public `Shop All` catalogue.
+- Public RRP where displayed.
+- Public availability from `https://wholesale.safestyle.com.au/api/portal/public-stock?subsidiary=2`. Values are interpreted as in stock (`1`), out of stock (`0`), or expected date (`d:...`).
+- The stock endpoint's `subsidiary=2` mapping to either selected account is **not verified**. The app displays this limitation in its status message.
+- Barcode lookup remains on-demand: clicking **Load Barcodes** requests each public product detail page and extracts its displayed barcode.
+
+### Important limitations
+- Wholesale prices are not available in the public catalogue and are not fabricated. The Wholesale Price column says `NOT AVAILABLE (WHOLESALE)` for SafeStyle.
+- The SafeStyle portal account selection does not currently pass an authenticated wholesale session into the app. Account-specific wholesale price, stock, ordering and verified variant/cart IDs need a vendor-supported API or an authorised integration method.
+- SafeStyle Build Cart is blocked because public catalogue product IDs are not confirmed Shopify variant IDs. CSV/export and Excel SKU matching remain available.
+- Other Shopify suppliers continue to use the existing `/products.json` and existing login/barcode flows.
+
+### Run / deploy
+Use the existing Render deployment configuration. The service requires Node.js 20+ and Express; no npm installation is required on the work laptop when using the hosted Render service.

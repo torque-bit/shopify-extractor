@@ -2129,6 +2129,16 @@ body.dark .loader-details {
     margin-top: 12px;
 }
 
+#safeStyleAccount {
+    min-height: 38px;
+    padding: 7px 10px;
+    border: 1px solid #cbd0d9;
+    border-radius: 6px;
+    background: #fff;
+    color: #222;
+    max-width: 360px;
+}
+
 .wholesale-login-fields input {
     min-width: 210px;
     flex: 1 1 210px;

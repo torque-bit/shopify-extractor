@@ -2,7 +2,7 @@
 <html>
 
 <head>
-    <title>V5.3 Shopify Order Builder | On-demand Barcodes</title>
+    <title>V5.4 Supplier Order Builder | SafeStyle Public Catalogue</title>
 
     <link rel="stylesheet" href="styles.css">
 
@@ -17,14 +17,27 @@
 
     <div class="container">
 
-        <h1>🛒 Shopify Order Builder</h1>
+        <h1>🛒 Shopify & Supplier Order Builder</h1>
 
         <div class="toolbar">
             <input id="shopifyUrl" type="text" value="https://wholesale.ringerswestern.com"
                 placeholder="https://yourshopifystore.com">
             <button onclick="loadProducts()">Load Products</button>
             <button id="loadBarcodesButton" type="button" onclick="loadBarcodes()" disabled>Load Barcodes</button>
+            <button type="button" id="safeStylePortalButton" onclick="openSafeStylePortal()">Open SafeStyle Portal</button>
         </div>
+
+        <section id="safeStylePanel" class="wholesale-login-panel" style="display:none; margin:12px 0; padding:14px; border:1px solid #d6dbe3; border-radius:8px;">
+            <strong>SafeStyle account context</strong>
+            <div class="wholesale-login-fields" style="margin-top:10px;">
+                <select id="safeStyleAccount" aria-label="SafeStyle account">
+                    <option value="worklocker-edwardstown">WORKLOCKER – EDWARDSTOWN (IWS21500)</option>
+                    <option value="tradies-wa">TRADIES WORKWEAR (WA)</option>
+                </select>
+                <button type="button" onclick="openSafeStylePortal()">Open SafeStyle Login / Dashboard</button>
+            </div>
+            <p class="login-note"><strong>Current integration:</strong> imports public product details, RRP and the publicly exposed stock feed. Data is labelled PUBLIC CATALOGUE. Selecting an account here does not sign in to that account or prove which warehouse the public stock feed represents. Wholesale pricing and account-specific stock are not yet connected.</p>
+        </section>
 
         <details class="wholesale-login-panel">
             <summary>Wholesale login (only required for stores that restrict product access)</summary>

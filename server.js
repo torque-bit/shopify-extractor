@@ -98,6 +98,168 @@ app.post('/api/shopify/logout', (req, res) => {
     res.json({ ok: true });
 });
 
+// SafeStyle public catalogue. This endpoint deliberately does not attempt
+// portal authentication, Cloudflare solving, or account-cookie extraction.
+app.get('/api/safestyle/catalogue', async (req, res) => {
+    try {
+        const pageUrl = 'https://wholesale.safestyle.com.au/collections/shop-all';
+        const pageResponse = await fetchWithTimeout(pageUrl, {
+            headers: { 'Accept': 'text/html,application/xhtml+xml' }
+        });
+        if (!pageResponse.ok) {
+            const error = new Error(`SafeStyle public catalogue returned HTTP ${pageResponse.status}.`);
+            error.statusCode = 502;
+            throw error;
+        }
+        const html = await pageResponse.text();
+        const products = parseSafeStyleCollection(html);
+        if (!products.length) {
+            const error = new Error('SafeStyle catalogue page loaded, but no product cards could be recognised.');
+            error.statusCode = 502;
+            throw error;
+        }
+
+        // The public stock feed currently exposes subsidiary=2. Its mapping
+        // to the user's selected wholesale account has not been verified.
+        let availability = {};
+        let stockSource = 'PUBLIC STOCK FEED (subsidiary 2; account mapping unverified)';
+        try {
+            const stockResponse = await fetchWithTimeout('https://wholesale.safestyle.com.au/api/portal/public-stock?subsidiary=2', {
+                headers: { 'Accept': 'application/json' }
+            });
+            if (stockResponse.ok) {
+                const stockData = await stockResponse.json();
+                availability = stockData?.availability && typeof stockData.availability === 'object'
+                    ? stockData.availability : {};
+            } else {
+                stockSource = 'PUBLIC CATALOGUE ONLY (stock feed unavailable)';
+            }
+        } catch (_) {
+            stockSource = 'PUBLIC CATALOGUE ONLY (stock feed unavailable)';
+        }
+
+        for (const product of products) {
+            const raw = availability[product.sku];
+            product.publicAvailability = raw === 1 ? 'IN STOCK'
+                : raw === 0 ? 'OUT OF STOCK'
+                : (typeof raw === 'string' && raw.startsWith('d:') ? `EXPECTED ${raw.slice(2)}` : 'NOT AVAILABLE');
+            product.stockAvailable = raw === 1;
+            product.stockSource = raw === undefined ? 'NOT AVAILABLE' : stockSource;
+            // Keep Shopify-compatible shape for the existing SKU matching UI.
+            product.vendor = 'SafeStyle';
+            product.variants = [{
+                id: null,
+                title: 'Default',
+                sku: product.sku,
+                barcode: '',
+                price: '0',
+                compare_at_price: product.rrp || null,
+                available: raw === 1,
+                inventory_quantity: raw === 1 ? 1 : 0,
+                option1: '', option2: '', option3: ''
+            }];
+        }
+
+        res.set('Cache-Control', 'no-store');
+        res.json({
+            ok: true,
+            source: 'PUBLIC CATALOGUE',
+            stockSource,
+            selectedAccount: String(req.query.account || ''),
+            accountMappingVerified: false,
+            products
+        });
+    } catch (error) {
+        sendApiError(res, error);
+    }
+});
+
+function parseSafeStyleCollection(html) {
+    const output = [];
+    const seen = new Set();
+    const nameRe = /<div[^>]*class=["'][^"']*collection-widget-product-name[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi;
+    let match;
+    while ((match = nameRe.exec(html))) {
+        const before = html.slice(Math.max(0, match.index - 7000), match.index);
+        const after = html.slice(match.index, Math.min(html.length, match.index + 5000));
+        const skuMatch = after.match(/class=["'][^"']*collection-widget-product-sku[^"']*["'][^>]*>\s*SKU:\s*([^<\s]+)/i);
+        const name = decodeHtmlText(match[1]);
+        if (!skuMatch || !name) continue;
+        const sku = decodeHtmlText(skuMatch[1]).trim();
+        if (!sku || seen.has(sku)) continue;
+        seen.add(sku);
+        const hrefs = [...before.matchAll(/href=["'](https:\/\/wholesale\.safestyle\.com\.au\/products\/[^"']+|\/products\/[^"']+)["']/gi)];
+        const href = hrefs.length ? hrefs[hrefs.length - 1][1] : '';
+        const imageMatches = [...before.matchAll(/<img[^>]+class=["'][^"']*collection-widget-product-image[^"']*["'][^>]+src=["']([^"']+)["']/gi)];
+        const imageMatch = imageMatches.length ? imageMatches[imageMatches.length - 1]
+            : before.match(/<img[^>]+src=["']([^"']+)["'][^>]+class=["'][^"']*collection-widget-product-image/i);
+        const rrpMatch = after.match(/collection-widget-product-rrp[^>]*>\s*RRP\s*\$?([0-9,.]+)/i);
+        const idMatch = after.match(/data-product-id=["'](\d+)["']/i);
+        const handleMatch = href.match(/\/products\/([^/?#]+)/i);
+        output.push({
+            id: idMatch ? Number(idMatch[1]) : null,
+            title: name,
+            handle: handleMatch ? handleMatch[1] : '',
+            sku,
+            image: imageMatch ? absoluteSafeStyleUrl(imageMatch[1]) : '',
+            rrp: rrpMatch ? Number(rrpMatch[1].replace(/,/g, '')) : 0,
+            url: href ? absoluteSafeStyleUrl(href) : ''
+        });
+    }
+    return output;
+}
+
+function decodeHtmlText(value) {
+    return String(value || '').replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+        .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+        .replace(/\s+/g, ' ').trim();
+}
+
+function absoluteSafeStyleUrl(value) {
+    try {
+        const url = new URL(String(value || ''), 'https://wholesale.safestyle.com.au');
+        if (url.origin !== 'https://wholesale.safestyle.com.au' && url.hostname !== 'assets.safestyle.com.au') return '';
+        return url.toString();
+    } catch { return ''; }
+}
+
+async function fetchWithTimeout(url, options = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal, redirect: 'follow' });
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+app.post('/api/safestyle/barcodes', async (req, res) => {
+    try {
+        const handles = [...new Set((Array.isArray(req.body?.handles) ? req.body.handles : [])
+            .map(value => String(value || '').trim())
+            .filter(value => /^[a-z0-9-]{1,180}$/i.test(value)))].slice(0, 100);
+        const results = [];
+        for (const handle of handles) {
+            try {
+                const url = `https://wholesale.safestyle.com.au/products/${encodeURIComponent(handle)}`;
+                const response = await fetchWithTimeout(url, { headers: { Accept: 'text/html' } });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const html = await response.text();
+                const match = html.match(/Barcode:\s*<\/[^>]+>\s*([^<\s]+)/i)
+                    || html.match(/Barcode:\s*([^<\s]+)/i);
+                results.push({ handle, barcode: match ? decodeHtmlText(match[1]) : '' });
+            } catch (error) {
+                results.push({ handle, barcode: '', error: error.message });
+            }
+        }
+        res.set('Cache-Control', 'no-store');
+        res.json({ ok: true, results });
+    } catch (error) {
+        sendApiError(res, error);
+    }
+});
+
 app.get('/api/shopify/catalogue', async (req, res) => {
     try {
         const store = await normalizeAndValidateStore(req.query.store);

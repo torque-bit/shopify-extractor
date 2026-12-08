@@ -1234,6 +1234,75 @@ async function disconnectShopifyLogin() {
 }
 
 // ============================================================
+// SAFESTYLE PUBLIC CATALOGUE
+// ============================================================
+
+function isSafeStyleStore() {
+    const value = document.getElementById("shopifyUrl")?.value || "";
+    try { return new URL(ShopifyConfig.normalizeStoreUrl(value)).hostname.endsWith("safestyle.com.au"); }
+    catch (_) { return false; }
+}
+
+function updateSafeStylePanel() {
+    const panel = document.getElementById("safeStylePanel");
+    const button = document.getElementById("safeStylePortalButton");
+    const active = isSafeStyleStore();
+    if (panel) panel.style.display = active ? "block" : "none";
+    if (button) button.style.display = active ? "inline-block" : "none";
+}
+
+function openSafeStylePortal() {
+    window.open("https://wholesale.safestyle.com.au/portal/login", "_blank", "noopener,noreferrer");
+}
+
+async function loadSafeStylePublicCatalogue() {
+    const account = document.getElementById("safeStyleAccount")?.value || "worklocker-edwardstown";
+    const accountLabel = account === "tradies-wa" ? "TRADIES WORKWEAR (WA)" : "WORKLOCKER – EDWARDSTOWN (IWS21500)";
+    updateLoader("Loading SafeStyle public catalogue...", 10, "Wholesale portal authentication is not being automated.");
+    setStatus("Retrieving SafeStyle public catalogue and public stock feed...", "info");
+    const response = await fetch(`/api/safestyle/catalogue?account=${encodeURIComponent(account)}`, { headers: { Accept: "application/json" }, cache: "no-store" });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !Array.isArray(result.products)) throw new Error(result.error || `SafeStyle catalogue failed (HTTP ${response.status}).`);
+
+    shopifyEngine.reset();
+    shopifyEngine.store = "https://wholesale.safestyle.com.au";
+    shopifyEngine.addProducts(result.products);
+    const extras = new Map(result.products.map(p => [String(p.sku || "").toUpperCase(), p]));
+    shopifyProducts = shopifyEngine.products;
+    shopifyProducts.forEach(item => {
+        const extra = extras.get(String(item.originalSku || "").toUpperCase()) || {};
+        item.supplier = "SafeStyle (PUBLIC CATALOGUE)";
+        item.dataSource = "PUBLIC CATALOGUE";
+        item.wholesalePrice = null;
+        item.price = null;
+        item.rrp = Number(extra.rrp || 0);
+        item.publicAvailability = extra.publicAvailability || "NOT AVAILABLE";
+        item.stockSource = extra.stockSource || result.stockSource || "NOT AVAILABLE";
+        item.available = Boolean(extra.stockAvailable);
+        item.stock = item.publicAvailability;
+        item.variantId = null; // SafeStyle portal product IDs are not Shopify cart variant IDs.
+        item.handle = extra.handle || item.handle;
+        item.productUrl = extra.url || "";
+    });
+
+    buildProductIndexes();
+    matchedRows = shopifyProducts.map(product => ({
+        found: true,
+        code: getOriginalSku(product),
+        mappedCode: normalise(product.mappedSku || convertSku(getOriginalSku(product))),
+        description: product.title || "",
+        qty: Number(AppConfig?.defaultQty || 1),
+        selected: true,
+        product
+    }));
+    render();
+    const barcodeButton = document.getElementById("loadBarcodesButton");
+    if (barcodeButton) barcodeButton.disabled = shopifyProducts.length === 0;
+    updateLoader(`Loaded ${shopifyProducts.length.toLocaleString()} SafeStyle public products.`, 100, "No wholesale prices imported. Barcode lookup remains on-demand.");
+    setStatus(`Loaded ${shopifyProducts.length.toLocaleString()} SafeStyle products for ${accountLabel}. PUBLIC CATALOGUE data only. Stock feed: ${result.stockSource}. Account-to-stock mapping is unverified.`, "warning");
+}
+
+// ============================================================
 // LOAD SHOPIFY PRODUCTS
 // ============================================================
 
@@ -1283,6 +1352,14 @@ async function loadProducts() {
                 "Please enter the Shopify store URL."
             );
 
+        }
+
+        // SafeStyle uses a custom portal rather than Shopify's standard
+        // /products.json and /account/login endpoints. Load its public data
+        // through the dedicated read-only backend route.
+        if (new URL(ShopifyConfig.normalizeStoreUrl(store)).hostname.endsWith("safestyle.com.au")) {
+            await loadSafeStylePublicCatalogue();
+            return;
         }
 
         // The temporary authenticated session is held in memory only.
@@ -1533,6 +1610,37 @@ async function loadProducts() {
 // LOAD BARCODES ON DEMAND
 // ============================================================
 
+async function loadSafeStyleBarcodes() {
+    const button = document.getElementById("loadBarcodesButton");
+    const handles = [...new Set(shopifyProducts.map(p => p.handle).filter(Boolean))];
+    if (!handles.length) throw new Error("SafeStyle product page references are missing; no barcode lookup can be made.");
+    if (button) { button.disabled = true; button.textContent = "Loading Barcodes..."; }
+    showLoader("Retrieving SafeStyle barcodes...", 5);
+    try {
+        const response = await fetch("/api/safestyle/barcodes", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ handles }), cache: "no-store"
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || !Array.isArray(result.results)) throw new Error(result.error || `SafeStyle barcode lookup failed (HTTP ${response.status}).`);
+        const byHandle = new Map(result.results.map(row => [row.handle, row.barcode || ""]));
+        let found = 0;
+        shopifyProducts.forEach(product => {
+            const barcode = byHandle.get(product.handle) || "";
+            if (barcode) { product.barcode = barcode; found++; }
+        });
+        buildProductIndexes();
+        render();
+        updateLoader("SafeStyle barcode lookup complete.", 100, `${found.toLocaleString()} barcodes found from ${handles.length.toLocaleString()} product pages.`);
+        setStatus(`SafeStyle barcode lookup complete: ${found.toLocaleString()} barcodes found. Public catalogue data only.`, "success");
+        if (button) button.textContent = "Refresh Barcodes";
+    } finally {
+        if (button) button.disabled = false;
+        setTimeout(hideLoader, 500);
+    }
+}
+
 async function loadBarcodes() {
 
     if (barcodeLoading) return;
@@ -1553,6 +1661,11 @@ async function loadBarcodes() {
     setStatus("Barcode retrieval started...", "info");
 
     try {
+        if (isSafeStyleStore()) {
+            await loadSafeStyleBarcodes();
+            return;
+        }
+
         const stats = await shopifyEngine.loadBarcodes(progress => {
             if (!progress) return;
 
@@ -2518,20 +2631,11 @@ function render() {
                     <td>
 
                         ${
-                            product?.price !== undefined &&
-                            product?.price !== null &&
-                            product?.price !== ""
-
-                            ?
-
-                            `$${Number(
-                                product.price
-                            ).toFixed(2)}`
-
-                            :
-
-                            ""
-
+                            product?.dataSource === "PUBLIC CATALOGUE"
+                                ? "NOT AVAILABLE (WHOLESALE)"
+                                : product?.price !== undefined && product?.price !== null && product?.price !== ""
+                                    ? `$${Number(product.price).toFixed(2)}`
+                                    : ""
                         }
 
                     </td>
@@ -2612,9 +2716,9 @@ function render() {
                     >
 
                         ${
-                            product?.available
-                            ? "YES"
-                            : "NO"
+                            product?.dataSource === "PUBLIC CATALOGUE"
+                                ? escapeHtml(product?.publicAvailability || "NOT AVAILABLE")
+                                : product?.available ? "YES" : "NO"
                         }
 
                     </td>
@@ -2705,6 +2809,12 @@ function updateQuantity(
 // ============================================================
 
 async function buildCart() {
+
+    if (matchedRows.some(row => row.selected && row.product && !row.product.variantId)) {
+        alert("SafeStyle public catalogue products do not expose verified Shopify variant IDs. The catalogue can be matched and exported, but Build Cart is unavailable until SafeStyle provides an authorised ordering/API integration.");
+        return;
+    }
+
 
     try {
 
@@ -3980,3 +4090,9 @@ document.addEventListener(
 
     }
 );
+
+// Show SafeStyle-specific account controls when its portal URL is selected.
+window.addEventListener("DOMContentLoaded", () => {
+    const storeInput = document.getElementById("shopifyUrl");
+    if (storeInput) { storeInput.addEventListener("input", updateSafeStylePanel); updateSafeStylePanel(); }
+});
